@@ -20,40 +20,43 @@ and browsing [Scott Forstie Gists on Github](https://gist.github.com/forstie
 In no way does this replace a real cross reference utilily, such as Hawkeye
 or X-Analysis. If you don't have one, this *might* be somewhat useful.
 
-## pgm_refs_init.sql
-
-Run this first. `PGM_REFS_INIT(p_RefsLib)` creates (or resets) the `REFS`
-and `PGM_REFS_VISITED` tables in whatever library you pass it, e.g.
-`call pgm_refs_init('LENNONSB');`. No more hand-editing a library name
-into the DDL.
-
-## pgm.refs_Tbl.sql
-
-Deprecated - kept only for reference. This was the original manual DDL
-for the REFS table, with the library name hardcoded; use
-`pgm_refs_init.sql` instead.
-
 ## pgm_refs.sql
-This is the code to create the PGM_REFS procedure.
 
-## pgm_refs_test.SQL
+This fork reduces everything to a single script. Running it top to
+bottom:
 
-These are some samples of calling the procedure to test it. I used iACS Run SQL Scripts. You could also call it in a CL program using the RUNSQLSTM command. (Or run it in STRSQL.)
+1. Creates `PGM_REFS_INIT(p_RefsLib)` - (re)creates the `REFS` and
+   `PGM_REFS_VISITED` tables in whatever library you pass it.
+2. Creates `PGM_REFS(...)` - the recursive procedure itself.
+3. Calls `PGM_REFS_INIT` and then `PGM_REFS` once, as a working
+   example (edit the `YOURLIB` / `YOURPGM` placeholders first).
+4. Shows you how to check for `*ERROR` rows and list the results.
+5. Has more example calls at the bottom, commented out, including
+   how to remove everything the script created.
+
+Open the file and read the header comment for the full walkthrough.
+I used iACS Run SQL Scripts to run it; RUNSQLSTM or STRSQL also work.
 
 ## Running
 
 ### Parameters
-See pgm_refs_test.sql for some sample call.
+See the "EXAMPLE RUN" and "MORE EXAMPLES" sections inside pgm_refs.sql.
 
 You need to supply library and name. The type will default to `*PGM`, the depth will default to `0`, and the REFS library will default to `CURRENT_SCHEMA` if not supplied.
 
 ## Fork enhancements
 
-This fork makes two changes to the original procedure:
+This fork makes three changes to the original:
+
+0. **One script instead of three.** Everything - table setup,
+   procedure, and a runnable example - now lives in `pgm_refs.sql`.
+   The old separate `pgm_refs_init.sql`, `pgm_refs_test.sql`, and
+   `pgm.refs_Tbl.sql` files have been removed.
+
 
 1. **Parameterized REFS library.** `p_RefsLib` is a new parameter on
    `PGM_REFS` (defaults to `CURRENT_SCHEMA`). Combined with
-   `pgm_refs_init.sql`, you never need to hand-edit a library name into
+   `PGM_REFS_INIT`, you never need to hand-edit a library name into
    the SQL again.
 
 2. **Memoization.** A new `PGM_REFS_VISITED` table records every
@@ -77,7 +80,7 @@ This fork makes two changes to the original procedure:
    object graphs, on top of the cycle protection memoization already
    gives you.
 
-   Note: `DROP TABLE ... IF EXISTS`, used in `pgm_refs_init.sql`,
+   Note: `DROP TABLE ... IF EXISTS`, used in `PGM_REFS_INIT`,
    needs IBM i 7.3/7.4 with the relevant Db2 for i PTF group (Oct 2020
    or later), or 7.5+.
 

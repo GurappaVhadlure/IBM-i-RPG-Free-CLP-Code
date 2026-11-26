@@ -1,31 +1,109 @@
-﻿--  Procedure to run DSPPGMREF, then run DSPPGMREF on each of its objects
---  by calling itself recursively.
---  Result is a table named REFS containing all the objects that
---  DSPPGMREF knows about an object, to an essentially unlimited depth.
+﻿-- ============================================================
+-- PGM_REFS - single-script setup, procedure, and example run
 --
--- Run PGM_REFS_INIT(p_RefsLib) once first (see pgm_refs_init.sql) to
--- create the REFS and PGM_REFS_VISITED tables in your library.
+-- Finds everything a program (or any object DSPPGMREF handles)
+-- uses, then recursively everything those objects use, to
+-- essentially unlimited depth. Results land in a REFS table.
 --
--- Changes from the original version (see PGM_REFS/Readme.MD "Fork
--- enhancements" section for the full writeup):
+-- This one script does everything, in order:
+--   1. Creates PGM_REFS_INIT  - a procedure that (re)creates the
+--      REFS and PGM_REFS_VISITED tables in a library you choose.
+--      (PGM_REFS_VISITED is how re-runs avoid re-scanning the same
+--      object twice - see the comments inside PGM_REFS below.)
+--   2. Creates PGM_REFS       - the recursive procedure that does
+--      the actual work.
+--   3. CALLS PGM_REFS_INIT and then PGM_REFS once, as a working
+--      example - running this whole script top to bottom both sets
+--      everything up AND gives you a first real result.
+--   4. Shows you how to check for errors and see the results.
 --
---  1. The REFS table's library is now a parameter (p_RefsLib) instead
---     of being hardcoded in two places in the source. It defaults to
---     CURRENT_SCHEMA if you don't pass it.
+-- HOW TO USE
+--   Find every "YOURLIB" / "YOURPGM" below (marked  <<<<<<  ) and
+--   change them to a library/program you have access to. Then run
+--   the whole script top to bottom - in ACS Run SQL Scripts, with
+--   RUNSQLSTM, or in STRSQL.
 --
---  2. Memoization: a new PGM_REFS_VISITED table records every object
---     that has already been expanded with DSPPGMREF in this run. On
---     entry, PGM_REFS checks it first and returns immediately if the
---     object was already visited - so it never runs DSPPGMREF twice
---     on the same object. The original only deduped *edges* via the
---     REFS table's primary key, which still let "diamond" shaped
---     dependencies (an object reached via two different parents) or
---     real cycles re-run DSPPGMREF on the same object repeatedly.
+--   The CREATE PROCEDURE statements below land in your session's
+--   CURRENT SCHEMA. If you want them in a specific library, run
+--   this first:  SET SCHEMA YOURLIB;
 --
---  3. p_MaxDepth (default 999) is a safety cap on recursion depth, so
---     a very deep or unexpectedly cyclic system stops cleanly instead
---     of risking the engine's own SQL PL recursion limit.
+-- REQUIREMENTS
+--   IBM i 7.3/7.4 with the Db2 for i PTF group from Oct 2020 or
+--   later, or 7.5+ (needed for the DROP ... IF EXISTS used below).
+--
+-- NOTE
+--   Reviewed carefully against IBM's Db2 for i SQL documentation,
+--   but not run on a live IBM i system - no partition was available
+--   to test against. Please test before relying on it.
+-- ============================================================
 
+
+-- ------------------------------------------------------------
+-- 1. PGM_REFS_INIT - (re)creates the REFS and PGM_REFS_VISITED
+--    tables in the library you pass it. Safe to re-run any time
+--    you want to wipe out old results and start fresh.
+-- ------------------------------------------------------------
+CREATE OR REPLACE PROCEDURE PGM_REFS_INIT (
+     IN p_RefsLib varchar(128)
+    )
+    LANGUAGE SQL
+    NOT DETERMINISTIC
+    MODIFIES SQL DATA
+    SET OPTION dbgview = *source, commit = *none
+begin
+    declare Cmd varchar(2048);
+
+    -- REFS: every caller -> uses edge discovered by DSPPGMREF.
+    set Cmd = 'drop table if exists ' concat trim(p_RefsLib) concat '.REFS';
+    execute immediate Cmd;
+
+    set Cmd = 'create table ' concat trim(p_RefsLib) concat '.REFS (
+         DEPTH          integer
+        ,CALLER_LIBRARY VarCHAR(10) NOT NULL
+        ,CALLER_NAME    VarCHAR(10) NOT NULL
+        ,CALLER_TYPE    VarCHAR(10) NOT NULL
+        ,CALLER_TEXT    Varchar(30) NOT NULL
+        ,USES_LIBRARY   VarCHAR(10) NOT NULL
+        ,USES_NAME      VarCHAR(10) NOT NULL
+        ,USES_TYPE      VarCHAR(10) NOT NULL
+        ,CONSTRAINT     ' concat trim(p_RefsLib) concat '.refs_pk PRIMARY KEY (
+            CALLER_LIBRARY, CALLER_NAME, CALLER_TYPE,
+            USES_LIBRARY, USES_NAME, USES_TYPE
+        )
+    )';
+    execute immediate Cmd;
+
+    -- PGM_REFS_VISITED: objects we have already run DSPPGMREF
+    -- against in this run, so PGM_REFS never re-scans the same
+    -- object twice - see the memoization check in PGM_REFS below.
+    set Cmd = 'drop table if exists ' concat trim(p_RefsLib) concat '.PGM_REFS_VISITED';
+    execute immediate Cmd;
+
+    set Cmd = 'create table ' concat trim(p_RefsLib) concat '.PGM_REFS_VISITED (
+         OBJ_LIBRARY    VarCHAR(10) NOT NULL
+        ,OBJ_NAME       VarCHAR(10) NOT NULL
+        ,OBJ_TYPE       VarCHAR(10) NOT NULL
+        ,CONSTRAINT     ' concat trim(p_RefsLib) concat '.pgm_refs_visited_pk
+            PRIMARY KEY (OBJ_LIBRARY, OBJ_NAME, OBJ_TYPE)
+    )';
+    execute immediate Cmd;
+end;
+
+
+-- ------------------------------------------------------------
+-- 2. PGM_REFS - the recursive procedure. Runs DSPPGMREF on an
+--    object, records what it uses, then calls itself on each of
+--    those objects, and so on.
+--
+--    Parameters:
+--      p_INLIB    - library of the object to start from
+--      p_INPGM    - name of the object to start from
+--      p_INTYPE   - object type, default '*PGM'
+--      p_Depth    - starting depth shown in the REFS table, default 0
+--      p_RefsLib  - library holding REFS/PGM_REFS_VISITED, default
+--                   CURRENT_SCHEMA (run PGM_REFS_INIT there first)
+--      p_MaxDepth - recursion depth safety cap, default 999
+-- ------------------------------------------------------------
 CREATE OR REPLACE PROCEDURE PGM_REFS (
      IN p_INLIB     varCHAR(10)
     ,IN p_INPGM     varCHAR(10)
@@ -82,9 +160,9 @@ begin
         end;
 
     -- Which library holds REFS / PGM_REFS_VISITED. Run PGM_REFS_INIT
-    -- once to create them there (see pgm_refs_init.sql). Defaults to
-    -- CURRENT_SCHEMA so CALL PGM_REFS(lib, pgm) still works with no
-    -- extra argument if you ran PGM_REFS_INIT from that same schema.
+    -- once to create them there. Defaults to CURRENT_SCHEMA so
+    -- CALL PGM_REFS(lib, pgm) still works with no extra argument if
+    -- you ran PGM_REFS_INIT from that same schema.
     set RefsLib = coalesce(trim(p_RefsLib), current_schema);
 
     -- Safety valve for very deep or unexpectedly cyclic systems. The
@@ -208,6 +286,64 @@ begin
     close   ref_cursor;
     set Cmd = 'DLTF FILE(' concat WrkFileOS concat ')';
     CALL QSYS2.QCMDEXC (Cmd);
-
-    -- drop table WrkFileSQL;
 end;
+
+
+-- ------------------------------------------------------------
+-- 3. EXAMPLE RUN - change YOURLIB / YOURPGM, then run these two
+--    statements to set up the tables and do a first scan.
+-- ------------------------------------------------------------
+call pgm_refs_init('YOURLIB');                                 -- <<<<<< change YOURLIB
+
+call pgm_refs('YOURLIB', 'YOURPGM', '*PGM', 0, 'YOURLIB');      -- <<<<<< change YOURLIB / YOURPGM
+
+
+-- ------------------------------------------------------------
+-- 4. CHECK FOR ERRORS
+--    If DSPPGMREF failed on some object, you'll see a row here
+--    with USES_LIBRARY = '*ERROR'. CALLER_TEXT holds a short
+--    reason (e.g. object not found). A lot of these usually means
+--    your library list is missing a library DSPPGMREF needed -
+--    check it with DSPLIBL and add what's missing, then re-run
+--    step 3.
+-- ------------------------------------------------------------
+select * from YOURLIB.refs where USES_LIBRARY = '*ERROR';      -- <<<<<< change YOURLIB
+
+
+-- ------------------------------------------------------------
+-- 5. SEE THE RESULTS
+--    Every object used, at every depth found.
+-- ------------------------------------------------------------
+select * from YOURLIB.refs
+order by DEPTH, CALLER_LIBRARY, CALLER_NAME, CALLER_TYPE,
+         USES_LIBRARY, USES_NAME, USES_TYPE;                   -- <<<<<< change YOURLIB
+
+
+-- ============================================================
+-- MORE EXAMPLES (not run automatically - uncomment/adapt as needed)
+-- ============================================================
+
+-- -- Call with named parameters, an explicit starting depth, and a
+-- -- recursion-depth safety cap of 50:
+-- call pgm_refs(p_inlib => 'YOURLIB', p_inpgm => 'YOURPGM',
+--               p_RefsLib => 'YOURLIB', p_depth => 0, p_MaxDepth => 50);
+
+-- -- Start from a *SRVPGM or *MODULE instead of a *PGM:
+-- call pgm_refs(p_inlib => 'YOURLIB', p_inpgm => 'YOURSRVPGM',
+--               p_INTYPE => '*SRVPGM', p_RefsLib => 'YOURLIB');
+
+-- -- See which objects were expanded at least once this run (one row
+-- -- per object, regardless of how many parents reached it):
+-- select * from YOURLIB.pgm_refs_visited
+-- order by OBJ_LIBRARY, OBJ_NAME, OBJ_TYPE;
+
+-- -- Wipe results and start over, without re-running the CREATE
+-- -- PROCEDURE statements above:
+-- call pgm_refs_init('YOURLIB');
+-- call pgm_refs('YOURLIB', 'YOURPGM', '*PGM', 0, 'YOURLIB');
+
+-- -- Remove everything this script created:
+-- drop specific procedure pgm_refs;
+-- drop specific procedure pgm_refs_init;
+-- drop table if exists YOURLIB.refs;
+-- drop table if exists YOURLIB.pgm_refs_visited;
