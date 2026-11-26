@@ -32,9 +32,14 @@
 --   later, or 7.5+ (needed for the DROP ... IF EXISTS used below).
 --
 -- NOTE
---   Reviewed carefully against IBM's Db2 for i SQL documentation,
---   but not run on a live IBM i system - no partition was available
---   to test against. Please test before relying on it.
+--   Tested against a live PUB400.COM system (V7R5). Three real SQL PL
+--   syntax bugs were found and fixed in the process (see
+--   ../pub400_test/README.md): a long table name needing FOR SYSTEM NAME,
+--   a plain EXECUTE used with INTO (not valid there - needs a cursor),
+--   and string literals used directly in an EXECUTE ... USING list (not
+--   valid - needs variables). The recursion/memoization logic itself
+--   was confirmed correct: a "diamond" dependency (same object reached
+--   via two different callers) is expanded exactly once.
 -- ============================================================
 
 
@@ -79,7 +84,12 @@ begin
     set Cmd = 'drop table if exists ' concat trim(p_RefsLib) concat '.PGM_REFS_VISITED';
     execute immediate Cmd;
 
-    set Cmd = 'create table ' concat trim(p_RefsLib) concat '.PGM_REFS_VISITED (
+    -- FOR SYSTEM NAME pins the short (<=10 char) object name Db2 for i
+    -- would otherwise auto-generate for this long SQL name. CL commands
+    -- (e.g. CPYTOIMPF) need that short name, not the long one, so pin it
+    -- to something predictable instead of a generated PGMRE0001-style name.
+    set Cmd = 'create table ' concat trim(p_RefsLib) concat '.PGM_REFS_VISITED
+        FOR SYSTEM NAME PGMREFV (
          OBJ_LIBRARY    VarCHAR(10) NOT NULL
         ,OBJ_NAME       VarCHAR(10) NOT NULL
         ,OBJ_TYPE       VarCHAR(10) NOT NULL
@@ -127,6 +137,11 @@ begin
     declare no_more_data    char(5) default '02000';
     declare duplicate_key   char(5) default '23505';
     declare error_msg       varchar(30) default ' ';
+    -- A literal like '*ERROR' isn't valid directly in an EXECUTE ... USING
+    -- argument list in SQL PL - USING needs variables, not literals - so
+    -- give it a name here and pass the variable instead (see error_ins_stmt
+    -- below).
+    declare ErrMarker       varchar(10) default '*ERROR';
     declare Cmd             varchar(2048);
     declare DynSql          varchar(2048);
     declare ref_cursor_txt  varchar(512) default
@@ -149,6 +164,11 @@ begin
     declare duplicate_object condition for sqlstate '23505';
     declare QCMDEXC_Failure condition for sqlstate '38501';
     declare ref_cursor cursor for ref_cursor_stmt;
+    -- A plain EXECUTE has no INTO clause for host variables in SQL PL
+    -- (only "INTO SQL DESCRIPTOR ..." is valid there) - a singleton
+    -- SELECT via dynamic SQL needs a cursor instead. See the fetch
+    -- below for the memoization check.
+    declare check_visited_cursor cursor for check_visited_stmt;
 
     declare continue handler for duplicate_object
         begin
@@ -182,8 +202,9 @@ begin
     set DynSql = 'select count(*) from ' concat trim(RefsLib)
         concat '.PGM_REFS_VISITED where OBJ_LIBRARY = ? and OBJ_NAME = ? and OBJ_TYPE = ?';
     prepare check_visited_stmt from DynSql;
-    execute check_visited_stmt into AlreadyVisited
-        using p_INLIB, p_INPGM, p_INTYPE;
+    open check_visited_cursor using p_INLIB, p_INPGM, p_INTYPE;
+    fetch check_visited_cursor into AlreadyVisited;
+    close check_visited_cursor;
     if AlreadyVisited > 0 then
         return;
     end if;
@@ -216,7 +237,7 @@ begin
         prepare error_ins_stmt from DynSql;
         execute error_ins_stmt using
             p_Depth, p_INLIB, p_INPGM, p_INTYPE, error_msg,
-            '*ERROR', '*ERROR', '*ERROR';
+            ErrMarker, ErrMarker, ErrMarker;
         set error_msg = ' ';
         return;
     end if;

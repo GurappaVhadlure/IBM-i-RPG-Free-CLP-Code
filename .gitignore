@@ -1,0 +1,6 @@
+.env
+pub400_test/.venv/
+pub400_test/__pycache__/
+*.pyc
+pub400_test/jdk/
+pub400_test/tn5250j/

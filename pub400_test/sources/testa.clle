@@ -1,0 +1,4 @@
+PGM
+             CALL       PGM(TESTC)
+             CALL       PGM(TESTD)
+             ENDPGM

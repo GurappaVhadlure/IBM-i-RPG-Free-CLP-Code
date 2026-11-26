@@ -84,10 +84,12 @@ This fork makes three changes to the original:
    needs IBM i 7.3/7.4 with the relevant Db2 for i PTF group (Oct 2020
    or later), or 7.5+.
 
-   This has been reviewed carefully but **not run against a live IBM i
-   system** - I don't have one set up. Please test on PUB400 or your
-   own system before relying on it, and report back if you hit
-   anything.
+   This has been tested against a live PUB400.COM system (V7R5) and three
+   real bugs were found and fixed there (see `../pub400_test/README.md` for
+   details - all three were SQL PL syntax issues, not logic bugs). The
+   recursion and memoization behavior itself is confirmed working: a
+   "diamond" dependency (same object reached via two different callers)
+   is expanded exactly once.
 
 ### Library list
 
